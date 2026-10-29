@@ -29,6 +29,10 @@ public partial class App : Application
     public static readonly string ForceRulesPath = Path.Combine(MihomoDir, "rules", "force.yaml");
     public static readonly string UserRulesPath = Path.Combine(MihomoDir, "rules", "user.yaml");
     public static readonly string DirectRulesPath = Path.Combine(MihomoDir, "rules", "direct.yaml");
+    // Два набора одного правила «сначала напрямую»: между ними строка
+    // переезжает по результату пробы прямого пути.
+    public static readonly string SmartDirectRulesPath = Path.Combine(MihomoDir, "rules", "smart-direct.yaml");
+    public static readonly string SmartProxyRulesPath = Path.Combine(MihomoDir, "rules", "smart-proxy.yaml");
 
     public static readonly string AppConfigPath = Path.Combine(BaseDir, "appsettings.json");
     public static readonly string RulesFilePath = Path.Combine(BaseDir, "routing-rules.json");
@@ -56,6 +60,7 @@ public partial class App : Application
     private MainWindow? _mainWindow;
     private readonly bool _startMinimized;
     private AutoProxyEngine? _autoProxy;
+    private SmartRouteService? _smartRoutes;
     private DispatcherTimer? _nodeWatch;
 
     // Гейт повторного подключения и признак намеренного отключения — различает
@@ -234,7 +239,8 @@ public partial class App : Application
         Directory.CreateDirectory(Path.GetDirectoryName(UserRulesPath)!);
 
         var settings = SettingsService.Load(AppConfigPath);
-        File.WriteAllText(ConfigPath, MihomoConfigGenerator.Generate(settings, "verification-secret"));
+        File.WriteAllText(ConfigPath,
+            MihomoConfigGenerator.Generate(settings, "verification-secret", Servers.Select(s => s.Address)));
 
         WriteStub(ServersPath, "proxies: []\n");
         WriteStub(RejectRulesPath, "payload: []\n");
@@ -242,6 +248,8 @@ public partial class App : Application
         WriteStub(ForceRulesPath, "payload: []\n");
         WriteStub(UserRulesPath, "payload: []\n");
         WriteStub(DirectRulesPath, "payload: []\n");
+        WriteStub(SmartDirectRulesPath, "payload: []\n");
+        WriteStub(SmartProxyRulesPath, "payload: []\n");
     }
 
     /// <summary>
@@ -295,7 +303,9 @@ public partial class App : Application
                      (MihomoConfigGenerator.RejectRulesProvider, RejectRulesPath),
                      (MihomoConfigGenerator.ForceRulesProvider, ForceRulesPath),
                      (MihomoConfigGenerator.UserRulesProvider, UserRulesPath),
-                     (MihomoConfigGenerator.DirectRulesProvider, DirectRulesPath)
+                     (MihomoConfigGenerator.DirectRulesProvider, DirectRulesPath),
+                     (MihomoConfigGenerator.SmartDirectProvider, SmartDirectRulesPath),
+                     (MihomoConfigGenerator.SmartProxyProvider, SmartProxyRulesPath)
                  })
         {
             MihomoProviderWriter.WriteRules(path, byProvider.TryGetValue(provider, out var list) ? list : []);
@@ -309,7 +319,8 @@ public partial class App : Application
     private static async Task WriteScaffoldAsync()
     {
         Directory.CreateDirectory(MihomoDir);
-        await File.WriteAllTextAsync(ConfigPath, MihomoConfigGenerator.Generate(Settings, Core!.Secret));
+        await File.WriteAllTextAsync(ConfigPath,
+            MihomoConfigGenerator.Generate(Settings, Core!.Secret, Servers.Select(s => s.Address)));
     }
 
     private void ContinueStartup()
@@ -446,7 +457,9 @@ public partial class App : Application
                          MihomoConfigGenerator.AutoRulesProvider,
                          MihomoConfigGenerator.ForceRulesProvider,
                          MihomoConfigGenerator.UserRulesProvider,
-                         MihomoConfigGenerator.DirectRulesProvider
+                         MihomoConfigGenerator.DirectRulesProvider,
+                         MihomoConfigGenerator.SmartDirectProvider,
+                         MihomoConfigGenerator.SmartProxyProvider
                      })
             {
                 await Core.Api.RefreshRuleProviderAsync(provider, CancellationToken.None);
@@ -541,8 +554,13 @@ public partial class App : Application
         }
 
         _connecting = true;
+        _mainWindow?.SetConnecting(true);
         try { await ConnectCoreAsync(); }
-        finally { _connecting = false; }
+        finally
+        {
+            _connecting = false;
+            _mainWindow?.SetConnecting(false);
+        }
     }
 
     private async Task ConnectCoreAsync()
@@ -612,6 +630,16 @@ public partial class App : Application
                 _tray?.UpdateStatus(true);
                 _mainWindow?.UpdateStatus(true, Servers[SelectedServerIndex].Name);
                 StartNodeWatch();
+
+                // Сторож туннеля: отсчёт простоя начинается после паузы на старт.
+                _tunnelFailures = 0;
+                _tunnelWatchFrom = DateTime.UtcNow;
+
+                // Направление правил «сначала напрямую»: проба прямого пути идёт
+                // через контроллер, поэтому запускается только на живом ядре.
+                _smartRoutes?.Dispose();
+                _smartRoutes = new SmartRouteService { Log = line => _mainWindow?.AppendLog(line) };
+                _smartRoutes.Start();
                 Settings.LastServerIndex = SelectedServerIndex;
                 Settings.Save(AppConfigPath);
 
@@ -683,6 +711,13 @@ public partial class App : Application
     /// <summary>
     /// Опрос контроллера. Исключения гасятся: обработчик таймера асинхронный, и
     /// вылетевшее из него исключение уронило бы приложение.
+    ///
+    /// Здесь же сторож туннеля. Ядро объявляет готовность по контроллеру, а не по
+    /// живости канала, поэтому «Подключено» может стоять при мёртвом узле, и вся
+    /// машина остаётся без выхода: маршрут по умолчанию смотрит в TUN. Сторож
+    /// проверяет настоящий проход трафика через группу PROXY и, если он молчит
+    /// несколько тиков подряд, снимает туннель вместе с ядром — выход
+    /// возвращается напрямую.
     /// </summary>
     private async Task RefreshNodeStatusAsync()
     {
@@ -699,11 +734,67 @@ public partial class App : Application
                 MihomoConfigGenerator.ServersProvider, CancellationToken.None);
 
             _mainWindow?.UpdateNodeStatus(liveness);
+
+            await CheckTunnelAsync(core);
         }
         catch
         {
             _mainWindow?.UpdateNodeStatus(null);
         }
+    }
+
+    /// <summary>Сколько тиков подряд туннель не пропускает проверку.</summary>
+    private int _tunnelFailures;
+
+    /// <summary>Отсчёт сторожа начинается не сразу: ядру нужно время на старт.</summary>
+    private DateTime _tunnelWatchFrom;
+
+    private static readonly TimeSpan TunnelGrace = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan TunnelProbeTimeout = TimeSpan.FromSeconds(4);
+    private const int TunnelFailureLimit = 3;
+
+    private async Task CheckTunnelAsync(MihomoCore core)
+    {
+        if (!Settings.UseTun) return;
+        if (DateTime.UtcNow - _tunnelWatchFrom < TunnelGrace) return;
+
+        bool alive;
+        try
+        {
+            alive = await core.Api.ProxyDelayAsync(
+                MihomoConfigGenerator.ProxyGroup,
+                "https://www.gstatic.com/generate_204",
+                (int)TunnelProbeTimeout.TotalMilliseconds,
+                CancellationToken.None) > 0;
+        }
+        catch
+        {
+            alive = false;
+        }
+
+        if (alive)
+        {
+            _tunnelFailures = 0;
+            return;
+        }
+
+        _tunnelFailures++;
+        if (_tunnelFailures < TunnelFailureLimit) return;
+
+        _tunnelFailures = 0;
+        _mainWindow?.AppendLog(
+            $"[watchdog] туннель не пропускает трафик {TunnelFailureLimit * 5} с — TUN снимается, выход возвращается напрямую");
+
+        Dispatcher.InvokeAsync(() =>
+        {
+            Disconnect();
+
+            // Текст ставится после останова: Disconnect объявляет «Нет подключения»,
+            // а здесь важно, почему туннель снят.
+            ConnectionStatus = "Узел не отвечает — туннель снят, выход прямой";
+            _mainWindow?.UpdateStatus(false);
+            _mainWindow?.UpdateNodeStatus(null);
+        });
     }
 
     /// <summary>
@@ -752,6 +843,8 @@ public partial class App : Application
 
         _autoProxy?.Dispose();
         _autoProxy = null;
+        _smartRoutes?.Dispose();
+        _smartRoutes = null;
         ConnectionStatus = "Нет подключения";
         _tray?.UpdateStatus(false);
         _mainWindow?.UpdateStatus(false);
@@ -817,10 +910,27 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// Выход из трея. <see cref="Disconnect"/> снимает ядро и ждёт его выхода;
+    /// <c>finally</c> нужен потому, что завершение приложения не должно зависеть
+    /// от того, чем закончилось отключение: сбой в снятии системного прокси или
+    /// в остановке ядра не имеет права оставить процесс висеть без окна и без
+    /// значка. Ядро при этом всё равно снимается закрытием job-объекта.
+    /// </summary>
     public void ShutdownApp()
     {
-        Disconnect();
-        _tray?.Dispose();
-        Shutdown();
+        try
+        {
+            Disconnect();
+        }
+        catch (Exception ex)
+        {
+            _mainWindow?.AppendLog($"[Core] shutdown: {ex.Message}");
+        }
+        finally
+        {
+            _tray?.Dispose();
+            Shutdown();
+        }
     }
 }

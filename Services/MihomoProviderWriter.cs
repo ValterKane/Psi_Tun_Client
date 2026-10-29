@@ -93,6 +93,11 @@ public static class MihomoProviderWriter
     {
         RuleAction.Direct => MihomoConfigGenerator.DirectRulesProvider,
         RuleAction.Block => MihomoConfigGenerator.RejectRulesProvider,
+        // Непроверенное правило идёт напрямую: владелец просил сначала пробовать
+        // прямой путь, а проба переложит строку, если он не работает.
+        RuleAction.DirectFallback => rule.ResolvedDirect == false
+            ? MihomoConfigGenerator.SmartProxyProvider
+            : MihomoConfigGenerator.SmartDirectProvider,
         _ => rule.ForceProxy
             ? MihomoConfigGenerator.ForceRulesProvider
             : MihomoConfigGenerator.UserRulesProvider

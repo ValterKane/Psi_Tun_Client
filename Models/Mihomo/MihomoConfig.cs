@@ -19,11 +19,9 @@ public sealed class MihomoConfig
     [YamlMember(Alias = "secret")] public string Secret { get; set; } = "";
     [YamlMember(Alias = "allow-lan")] public bool AllowLan { get; set; }
     [YamlMember(Alias = "mode")] public string Mode { get; set; } = "rule";
-    // Уровень debug — ради строк, которых нет на info: `Health Checked … alive:`
-    // и `REALITY Authentication:`. По ним отказ узла отличается от отказа всего
-    // остального. В окно приложения отладочные строки не пропускаются
-    // (MainViewModel.AppendLog), целиком они идут только в дневной файл.
-    [YamlMember(Alias = "log-level")] public string LogLevel { get; set; } = "debug";
+    // Уровень ядра — info: окно вывода показывает его поток, а дневной файл
+    // отбирает только ошибки (LogFile.IsError). debug раздувал окно и файл.
+    [YamlMember(Alias = "log-level")] public string LogLevel { get; set; } = "info";
     [YamlMember(Alias = "find-process-mode")] public string FindProcessMode { get; set; } = "strict";
     [YamlMember(Alias = "geodata-mode")] public bool GeodataMode { get; set; } = true;
     [YamlMember(Alias = "tun")] public MihomoTun Tun { get; set; } = new();
@@ -43,6 +41,15 @@ public sealed class MihomoTun
     [YamlMember(Alias = "mtu")] public int Mtu { get; set; } = 1476;
     [YamlMember(Alias = "auto-route")] public bool AutoRoute { get; set; } = true;
     [YamlMember(Alias = "strict-route")] public bool StrictRoute { get; set; } = true;
+
+    /// <summary>
+    /// Адреса, которые TUN не перехватывает. Собственный внешний сокет ядра к
+    /// узлу обязан идти мимо TUN: иначе соединение попадает в sniffer, подменяется
+    /// доменом и уходит в DIRECT, а разрешение имени снова требует туннеля —
+    /// петля. Автоматический обход auto-route для узлов из proxy-provider не
+    /// создаёт: провайдер загружается после настройки маршрутов.
+    /// </summary>
+    [YamlMember(Alias = "route-exclude-address")] public List<string>? RouteExcludeAddress { get; set; }
     /// <summary>
     /// <c>dns-hijack</c>: порт 53 перенаправляется в верхнеуровневый модуль
     /// <c>dns</c>. Ключа адреса адаптера в схеме нет: <c>tun.inet4-address</c>

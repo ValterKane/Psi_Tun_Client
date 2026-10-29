@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using PsiTun.Models.Mihomo;
 using YamlDotNet.Serialization;
 
@@ -34,16 +36,41 @@ public static class MihomoConfigGenerator
     public const string UserRulesProvider = "psi-user";
     public const string DirectRulesProvider = "psi-direct";
 
+    // Направление правила, которое выбирает проба прямого пути. Наборов два:
+    // политику несёт строка RULE-SET, поэтому «напрямую» и «через узел» — это
+    // разные файлы, между которыми правило переезжает целиком.
+    public const string SmartDirectProvider = "psi-smart-direct";
+    public const string SmartProxyProvider = "psi-smart-proxy";
+
+    /// <summary>
+    /// Резолверы прямого пути — обычный UDP. Отвечают за десятки миллисекунд и
+    /// не ходят через узел: именно они обслуживают домены, которые и так уходят
+    /// напрямую.
+    /// </summary>
+    private static List<string> DirectDns => ["77.88.8.8", "8.8.8.8"];
+
+    /// <summary>
+    /// Резолверы через узел для доменов, которые правила уводят в прокси. Два
+    /// адреса — резерв: ядро опрашивает список и берёт первый ответ.
+    /// </summary>
+    private static List<string> TunnelDns =>
+    [
+        $"https://1.1.1.1/dns-query#{DnsProxyGroup}",
+        $"https://8.8.8.8/dns-query#{DnsProxyGroup}",
+    ];
+
     // Naming convention НЕ используется: он применяется и к алиасам, превращая
     // "socks-port" в "socksPort". Все ключи заданы алиасами в модели.
     private static readonly ISerializer Serializer = new SerializerBuilder()
         .ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull)
         .Build();
 
-    public static string Generate(SettingsService settings, string controllerSecret)
-        => Serializer.Serialize(Build(settings, controllerSecret));
+    public static string Generate(
+        SettingsService settings, string controllerSecret, IEnumerable<string>? serverAddresses = null)
+        => Serializer.Serialize(Build(settings, controllerSecret, serverAddresses));
 
-    internal static MihomoConfig Build(SettingsService s, string secret) => new()
+    internal static MihomoConfig Build(
+        SettingsService s, string secret, IEnumerable<string>? serverAddresses = null) => new()
     {
         SocksPort = s.SocksPort,
         HttpPort = s.HttpPort,
@@ -58,6 +85,7 @@ public static class MihomoConfigGenerator
             Mtu = s.TunMtu,
             AutoRoute = s.AutoRoute,
             StrictRoute = s.StrictRoute,
+            RouteExcludeAddress = BuildRouteExcludeAddresses(serverAddresses),
             DnsHijack = ["any:53"],
         },
         Dns = new MihomoDns
@@ -70,30 +98,28 @@ public static class MihomoConfigGenerator
             Ipv6 = false, // эквивалент прежнего dns.strategy = prefer_ipv4
             // IP-based, иначе разрешение имён DNS-серверов упирается в курицу-яйцо.
             ProxyServerNameserver = ["1.1.1.1", "77.88.8.8"],
-            // Резолв идёт через туннель: открытый UDP 53 наружу не уходит, и
-            // российских резолверов в отчёте теста на утечку нет. Измерено: на
-            // прямом пути запрос уходил на 77.88.8.8 и был виден снаружи, при том
-            // что перехвата порта 53 провайдером нет (запросы к адресам TEST-NET
-            // истекали по таймауту).
+            // По умолчанию резолв идёт прямым резолвером: обычный UDP до 77.88.8.8
+            // отвечает за 20–40 мс, тогда как DoH через узел в Амстердаме стоит
+            // 200–250 мс на каждое новое имя. Плата — запросы к прямым доменам
+            // видны провайдеру; они и так идут прямым путём.
             //
-            // Два резолвера — резерв: ядро опрашивает список параллельно и берёт
-            // первый ответ, поэтому недоступность Cloudflare из туннеля не
-            // оставляет резолв без выхода. Ключ fallback не используем: он
-            // включает fallback-filter с geoip-code CN (см. комментарий класса).
-            Nameserver =
-            [
-                $"https://1.1.1.1/dns-query#{DnsProxyGroup}",
-                $"https://8.8.8.8/dns-query#{DnsProxyGroup}",
-            ],
+            // Через туннель разрешаются только те домены, которые правила уводят
+            // в прокси: заблокированные зоны и наборы с политикой PROXY. Прямой
+            // резолвер для них вернул бы подменённый или недоступный адрес.
+            Nameserver = DirectDns,
             NameserverPolicy = new()
             {
-                // Прямыми резолверами остаются только российские зоны и приватные
-                // адреса: иначе российские сайты получат зарубежные адреса CDN.
-                // Отдельной записи для заблокированных не нужно — они и так идут
-                // тем же DoH через туннель.
+                // Российские зоны и приватные адреса — прямым резолвером: иначе
+                // российские сайты получат зарубежные адреса CDN.
                 ["geosite:category-ru"] = ["77.88.8.8"],
                 ["geosite:ru-available-only-inside"] = ["77.88.8.8"],
                 ["geosite:private"] = ["77.88.8.8"],
+                // Всё, что уходит в узел, разрешается через узел.
+                ["geosite:ru-blocked"] = TunnelDns,
+                ["geosite:ru-blocked-all"] = TunnelDns,
+                ["rule-set:psi-user"] = TunnelDns,
+                ["rule-set:psi-force"] = TunnelDns,
+                ["rule-set:psi-smart-proxy"] = TunnelDns,
             },
             // fallback не задаём: его наличие включает fallback-filter с
             // geoip-code CN и уводит российские домены на зарубежные резолверы.
@@ -161,9 +187,39 @@ public static class MihomoConfigGenerator
             [ForceRulesProvider] = new MihomoRuleProvider { Path = "./rules/force.yaml" },
             [UserRulesProvider] = new MihomoRuleProvider { Path = "./rules/user.yaml" },
             [DirectRulesProvider] = new MihomoRuleProvider { Path = "./rules/direct.yaml" },
+            [SmartDirectProvider] = new MihomoRuleProvider { Path = "./rules/smart-direct.yaml" },
+            [SmartProxyProvider] = new MihomoRuleProvider { Path = "./rules/smart-proxy.yaml" },
         },
         Rules = BuildRules(),
     };
+
+    /// <summary>
+    /// CIDR-обход TUN для адресов узлов. Только IP-литералы: домен в
+    /// <c>route-exclude-address</c> ядро не принимает, а разрешать его до старта
+    /// TUN нечем. Доменные узлы остаются на автоматике ядра.
+    /// </summary>
+    internal static List<string>? BuildRouteExcludeAddresses(IEnumerable<string>? addresses)
+    {
+        if (addresses is null) return null;
+
+        var result = new List<string>();
+        foreach (var raw in addresses)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+
+            var address = raw.Trim();
+            if (!IPAddress.TryParse(address, out var ip)) continue;
+
+            var cidr = ip.AddressFamily == AddressFamily.InterNetworkV6
+                ? $"{address}/128"
+                : $"{address}/32";
+
+            if (!result.Contains(cidr, StringComparer.OrdinalIgnoreCase))
+                result.Add(cidr);
+        }
+
+        return result.Count > 0 ? result : null;
+    }
 
     /// <summary>
     /// Каркасный порядок. Пользовательские правила вставлены двумя блоками;
@@ -187,6 +243,11 @@ public static class MihomoConfigGenerator
             $"RULE-SET,{ForceRulesProvider},FORCE",
             $"RULE-SET,{UserRulesProvider},PROXY",
             $"RULE-SET,{DirectRulesProvider},DIRECT",
+            // Правила «сначала напрямую» стоят выше гео-категорий: иначе
+            // заблокированный хост перехватила бы строка ru-blocked-all, и
+            // прямой путь не проверился бы вовсе.
+            $"RULE-SET,{SmartDirectProvider},DIRECT",
+            $"RULE-SET,{SmartProxyProvider},PROXY",
             "GEOIP,private,DIRECT,no-resolve",
             // ru-blocked-all допустим только потому, что набор вычищен
             // GeoSiteSanitizer: сырой файл валит загрузку категории целиком.

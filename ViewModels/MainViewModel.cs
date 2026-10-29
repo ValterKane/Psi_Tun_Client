@@ -34,6 +34,14 @@ public class MainViewModel : INotifyPropertyChanged
     private bool _isConnected;
     public bool IsConnected { get => _isConnected; set { _isConnected = value; OnPropertyChanged(); } }
 
+    /// <summary>
+    /// Идёт запуск ядра. Состояние отдельное от <see cref="IsConnected"/>:
+    /// между нажатием «Подключиться» и ответом контроллера клиент не подключён,
+    /// но и не свободен — интерфейс показывает это анимацией и занятой кнопкой.
+    /// </summary>
+    private bool _isConnecting;
+    public bool IsConnecting { get => _isConnecting; set { _isConnecting = value; OnPropertyChanged(); } }
+
     // --- Ping ---
     private string _pingLabelText = "";
     public string PingLabelText { get => _pingLabelText; set { _pingLabelText = value; OnPropertyChanged(); } }
@@ -147,13 +155,16 @@ public class MainViewModel : INotifyPropertyChanged
 
     /// <summary>
     /// Единственная воронка журнала: сюда приходят строки ядра, geo-обновления,
-    /// авто-прокси, правил и самой модели представления. Строка целиком уходит в
-    /// дневной файл, в окно — без отладочных строк ядра: при уровне `debug` их
-    /// сотни в минуту, и таймер вывода вытесняет ими остальное.
+    /// авто-прокси, правил и самой модели представления. В дневной файл идёт
+    /// только ошибка: при `log-level: error` ядро всё равно пишет пачку info при
+    /// старте, а служебные строки приложения раздувают папку. В окно — всё,
+    /// кроме отладочных строк ядра: при уровне `debug` их сотни в минуту, и
+    /// таймер вывода вытесняет ими остальное.
     /// </summary>
     public void AppendLog(string line)
     {
-        LogFile.Append(LogDir, line, DateTime.Now);
+        if (LogFile.IsError(line))
+            LogFile.Append(LogDir, line, DateTime.Now);
 
         if (line.Contains("level=debug", StringComparison.Ordinal)) return;
 
@@ -182,9 +193,23 @@ public class MainViewModel : INotifyPropertyChanged
         App.CurrentApp().UpdateTrayServers();
     }
 
+    /// <summary>
+    /// Начало и конец запуска ядра. Текст и цвет ставит только начало: итог
+    /// подключения объявляет <see cref="UpdateStatus"/>, и он же гасит анимацию.
+    /// </summary>
+    public void SetConnecting(bool connecting)
+    {
+        IsConnecting = connecting;
+        if (!connecting) return;
+
+        StatusBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xC1, 0x07));
+        StatusText = "Подключение…";
+    }
+
     public void UpdateStatus(bool connected, string? serverName = null)
     {
         IsConnected = connected;
+        IsConnecting = false;
         if (connected)
         {
             StatusBrush = new SolidColorBrush(Color.FromRgb(0x4C, 0xAF, 0x50));

@@ -30,8 +30,46 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <Ellipse Grid.Column="0" Width="12" Height="12" Margin="0 0 10 0"
-                         Fill="{Binding StatusBrush}"/>
+                <Grid Grid.Column="0" Width="22" Height="22" Margin="0 0 8 0">
+                    <Ellipse Width="12" Height="12"
+                             Fill="{Binding StatusBrush}"/>
+                    <!-- Кольцо живёт только во время подключения: Style-триггер
+                         включает раскадровку и снимает её по окончании. -->
+                    <Ellipse x:Name="StatusPulse" Width="12" Height="12"
+                             Stroke="{Binding StatusBrush}" StrokeThickness="1.5"
+                             RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+                        <Ellipse.RenderTransform>
+                            <ScaleTransform/>
+                        </Ellipse.RenderTransform>
+                        <Ellipse.Style>
+                            <Style TargetType="Ellipse">
+                                <Setter Property="Opacity" Value="0"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsConnecting}" Value="True">
+                                        <DataTrigger.EnterActions>
+                                            <BeginStoryboard x:Name="PulseStoryboard">
+                                                <Storyboard RepeatBehavior="Forever">
+                                                    <DoubleAnimation
+                                                        Storyboard.TargetProperty="Opacity"
+                                                        From="0.85" To="0" Duration="0:0:1.2"/>
+                                                    <DoubleAnimation
+                                                        Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                                        From="1" To="2.6" Duration="0:0:1.2"/>
+                                                    <DoubleAnimation
+                                                        Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                                        From="1" To="2.6" Duration="0:0:1.2"/>
+                                                </Storyboard>
+                                            </BeginStoryboard>
+                                        </DataTrigger.EnterActions>
+                                        <DataTrigger.ExitActions>
+                                            <StopStoryboard BeginStoryboardName="PulseStoryboard"/>
+                                        </DataTrigger.ExitActions>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Ellipse.Style>
+                    </Ellipse>
+                </Grid>
 
                 <TextBlock Grid.Column="1" Text="{Binding StatusText}"
                            VerticalAlignment="Center"
@@ -50,7 +88,18 @@
                                 Converter={StaticResource BoolToVisInvert}}"
                             Width="120" Height="32" Margin="5 0"
                             Background="#4CAF50" Foreground="White"
-                            BorderThickness="0" FontWeight="SemiBold" Cursor="Hand"/>
+                            BorderThickness="0" FontWeight="SemiBold" Cursor="Hand">
+                        <Button.Style>
+                            <Style TargetType="Button">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsConnecting}" Value="True">
+                                        <Setter Property="IsEnabled" Value="False"/>
+                                        <Setter Property="Opacity" Value="0.6"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
                     <Button Content="Отключиться"
                             Command="{Binding DisconnectCommand}"
                             Visibility="{Binding IsConnected,

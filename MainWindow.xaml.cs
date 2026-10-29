@@ -61,6 +61,9 @@ public partial class MainWindow : Window
     public void RefreshServerList() => _vm.RefreshServerList();
     public void UpdateStatus(bool connected, string? serverName = null)
         => _vm.UpdateStatus(connected, serverName);
+
+    /// <summary>Запуск ядра: анимация у индикатора и занятая кнопка подключения.</summary>
+    public void SetConnecting(bool connecting) => _vm.SetConnecting(connecting);
     public void UpdateServerList(List<Models.VpnServer> servers, int selectedIndex)
         => _vm.UpdateServerList(servers, selectedIndex);
 

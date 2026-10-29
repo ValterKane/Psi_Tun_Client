@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
@@ -28,6 +29,13 @@ public sealed class MihomoCore : IDisposable
     private readonly List<string> _errorLines = [];
     private readonly TaskCompletionSource<bool> _tunReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Process? _process;
+
+    /// <summary>
+    /// Job-объект, в котором живёт ядро. Закрытие дескриптора снимает процесс,
+    /// даже если клиент убит из диспетчера задач и обработчики выхода не успели.
+    /// </summary>
+    private IntPtr _job;
+
     private bool _disposed;
 
     public event Action<string>? OnLog;
@@ -183,6 +191,11 @@ public sealed class MihomoCore : IDisposable
         {
             // Событие обязательно: иначе индикатор держит состояние прошлой сессии.
             OnTunStatusChanged?.Invoke(false);
+
+            // Остановка пользователем или выход ядра — не отказ TUN: выход ядра
+            // уже отражён своим сообщением, а ожидание снято его же событием.
+            if (!IsRunning) return true;
+
             OnLog?.Invoke(
                 $"[Core] TUN adapter not detected within {TunReadyTimeout.TotalSeconds:0}s");
             return true;
@@ -290,14 +303,36 @@ public sealed class MihomoCore : IDisposable
     }
 
     /// <summary>
-    /// Ждёт строку о готовности адаптера. Выход ядра снимает ожидание досрочно и
-    /// ложью: иначе мёртвое ядро держало бы подключение до срока и поднимало
-    /// индикатор адаптера, которого нет.
+    /// Ждёт готовности адаптера. Маркер ядра — строка уровня <c>info</c>: при
+    /// <c>log-level: error</c> её нет, поэтому готовность подтверждается ещё и
+    /// наличием интерфейса с именем адаптера. Выход ядра снимает ожидание
+    /// досрочно: мёртвое ядро не должно держать подключение до срока.
     /// </summary>
     private async Task<bool> WaitForTunAsync()
     {
-        var finished = await Task.WhenAny(_tunReady.Task, Task.Delay(TunReadyTimeout));
-        return finished == _tunReady.Task && _tunReady.Task.Result;
+        var deadline = DateTime.UtcNow + TunReadyTimeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (_tunReady.Task.IsCompleted) return _tunReady.Task.Result;
+            if (!IsRunning) return false;
+            if (AdapterExists(TunDevice)) return true;
+            await Task.Delay(250);
+        }
+        return false;
+    }
+
+    /// <summary>Интерфейс с заданным именем присутствует в системе.</summary>
+    private static bool AdapterExists(string name)
+    {
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces()
+                .Any(n => string.Equals(n.Name, name, StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -322,6 +357,12 @@ public sealed class MihomoCore : IDisposable
         if (_process is null) return;
         try { if (!_process.HasExited) { _process.Kill(true); _process.WaitForExit(5000); } }
         catch { }
+
+        // Джоб закрывается последним: закрытие дескриптора снимает всё, что в
+        // нём осталось. Если Kill не успел, сироты всё равно не будет.
+        ProcessJob.Release(_job);
+        _job = IntPtr.Zero;
+
         // Если ядро не успело выйти за 5 с, кода ещё нет — читать его нельзя.
         try { if (_process.HasExited) ExitCode ??= _process.ExitCode; } catch { }
         _process.Dispose();
@@ -358,6 +399,17 @@ public sealed class MihomoCore : IDisposable
         process.Start();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
+
+        // Ядро не должно пережить клиента. Снятие задачи в диспетчере, падение
+        // и закрытие консоли закрывают дескриптор джоба — и процесса не станет.
+        // Отказ привязки виден в журнале: без него гарантии нет, и молчать об
+        // этом нельзя.
+        _job = ProcessJob.Attach(process);
+        if (_job == IntPtr.Zero)
+        {
+            try { OnLog?.Invoke("[Core] process job attach failed — ядро может пережить клиента"); }
+            catch { /* журнал не роняет запуск */ }
+        }
 
         return process;
     }
