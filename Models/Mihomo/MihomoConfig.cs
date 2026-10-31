@@ -24,6 +24,18 @@ public sealed class MihomoConfig
     [YamlMember(Alias = "log-level")] public string LogLevel { get; set; } = "info";
     [YamlMember(Alias = "find-process-mode")] public string FindProcessMode { get; set; } = "strict";
     [YamlMember(Alias = "geodata-mode")] public bool GeodataMode { get; set; } = true;
+
+    /// <summary>
+    /// <c>ipv6</c>: принимать ли IPv6-трафик вообще. Умолчание ядра — <c>true</c>,
+    /// и тогда имя разрешается и в AAAA: прямой dial уходит по IPv6-адресу,
+    /// которого у машины нет, и падает с «The requested address is not valid in
+    /// its context» (WSAEADDRNOTAVAIL). <c>dns.ipv6</c> этот путь не закрывает:
+    /// он отвечает за ответы DNS-модуля, а не за выбор семейства при прямом
+    /// соединении. Замер 30.10.2026: 242 такие строки в логе за сутки при
+    /// включённом <c>dns.ipv6: false</c>.
+    /// </summary>
+    [YamlMember(Alias = "ipv6")] public bool Ipv6 { get; set; }
+
     [YamlMember(Alias = "tun")] public MihomoTun Tun { get; set; } = new();
     [YamlMember(Alias = "dns")] public MihomoDns Dns { get; set; } = new();
     [YamlMember(Alias = "sniffer")] public MihomoSniffer Sniffer { get; set; } = new();

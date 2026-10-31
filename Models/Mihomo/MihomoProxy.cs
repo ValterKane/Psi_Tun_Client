@@ -102,6 +102,7 @@ public sealed class MihomoXhttpOpts
 /// kebab-case, у Xray camelCase (<c>maxConcurrency</c> → <c>max-concurrency</c>),
 /// поэтому перенос дословный невозможен. <c>max-concurrency</c> и
 /// <c>max-connections</c> у mihomo конфликтуют — заполняется только первый.
+/// Одно соединение в замер 30.10.2026 оказалось медленнее: 700 мс против 289 мс.
 /// </summary>
 public sealed class MihomoReuseSettings
 {
