@@ -53,6 +53,7 @@ public static class LogFile
         }
 
         return line.Contains("ошибка", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("[watchdog]", StringComparison.OrdinalIgnoreCase)
             || line.Contains("failed", StringComparison.OrdinalIgnoreCase)
             || line.Contains("exited unexpectedly", StringComparison.OrdinalIgnoreCase)
             || line.Contains("not detected", StringComparison.OrdinalIgnoreCase)

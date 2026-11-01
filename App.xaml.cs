@@ -540,7 +540,12 @@ public partial class App : Application
     /// и оба конфликтуют за порты и контроллер. Индекс сервера ограничивается в
     /// <see cref="ConnectCoreAsync"/>: он мог остаться от прошлого списка подписки.
     /// </summary>
-    public async Task ConnectAsync()
+    /// <summary>
+    /// <paramref name="silent"/> — перезапуск сторожем: окно с ошибкой при этом не
+    /// показывается, иначе модальный диалог перекрыл бы интерфейс без действия
+    /// пользователя.
+    /// </summary>
+    public async Task ConnectAsync(bool silent = false)
     {
         if (_connecting) return;
         if (Servers.Count == 0) return;
@@ -555,7 +560,7 @@ public partial class App : Application
 
         _connecting = true;
         _mainWindow?.SetConnecting(true);
-        try { await ConnectCoreAsync(); }
+        try { await ConnectCoreAsync(silent); }
         finally
         {
             _connecting = false;
@@ -563,7 +568,7 @@ public partial class App : Application
         }
     }
 
-    private async Task ConnectCoreAsync()
+    private async Task ConnectCoreAsync(bool silent = false)
     {
         // Список мог смениться подпиской — индекс вне границ даёт исключение.
         if (SelectedServerIndex < 0 || SelectedServerIndex >= Servers.Count)
@@ -671,8 +676,17 @@ public partial class App : Application
                 _tray?.UpdateStatus(false);
                 _mainWindow?.UpdateStatus(false);
 
-                MessageBox.Show($"Не удалось запустить VPN ядро.{error}", "PsiTun",
-                    MessageBoxButton.OK, MessageBoxImage.Error);
+                // Тихий перезапуск сторожем: модального окна нет, отказ виден
+                // только в журнале — иначе диалог висел бы до ответа человека.
+                if (!silent)
+                {
+                    MessageBox.Show($"Не удалось запустить VPN ядро.{error}", "PsiTun",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+                else
+                {
+                    _mainWindow?.AppendLog($"[watchdog] перезапуск ядра не удался{error}");
+                }
 
                 Core.Dispose();
                 Core = null;
@@ -746,6 +760,13 @@ public partial class App : Application
     /// <summary>Сколько тиков подряд туннель не пропускает проверку.</summary>
     private int _tunnelFailures;
 
+    /// <summary>
+    /// Ядро уже перезапускалось сторожем в этом отказе. Второй перезапуск не
+    /// делается: если свежий процесс не помог, дело не в залипшей сессии, и
+    /// остаётся вернуть прямой выход.
+    /// </summary>
+    private bool _tunnelRestarted;
+
     /// <summary>Отсчёт сторожа начинается не сразу: ядру нужно время на старт.</summary>
     private DateTime _tunnelWatchFrom;
 
@@ -775,6 +796,7 @@ public partial class App : Application
         if (alive)
         {
             _tunnelFailures = 0;
+            _tunnelRestarted = false;
             return;
         }
 
@@ -782,8 +804,26 @@ public partial class App : Application
         if (_tunnelFailures < TunnelFailureLimit) return;
 
         _tunnelFailures = 0;
+
+        // Первый отказ лечится перезапуском ядра: сессия XHTTP после нагрузки
+        // залипает, и новые соединения падают за секунды, пока процесс не сменят.
+        if (!_tunnelRestarted)
+        {
+            _tunnelRestarted = true;
+            _mainWindow?.AppendLog(
+                $"[watchdog] туннель не пропускает трафик {TunnelFailureLimit * 5} с — перезапускаю ядро");
+
+            Dispatcher.InvokeAsync(async () =>
+            {
+                Disconnect();
+                await Task.Delay(1000);
+                await ConnectAsync(silent: true);
+            });
+            return;
+        }
+
         _mainWindow?.AppendLog(
-            $"[watchdog] туннель не пропускает трафик {TunnelFailureLimit * 5} с — TUN снимается, выход возвращается напрямую");
+            $"[watchdog] после перезапуска туннель всё ещё мёртв — TUN снимается, выход возвращается напрямую");
 
         Dispatcher.InvokeAsync(() =>
         {
