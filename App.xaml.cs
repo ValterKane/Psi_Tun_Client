@@ -770,14 +770,27 @@ public partial class App : Application
     /// <summary>Отсчёт сторожа начинается не сразу: ядру нужно время на старт.</summary>
     private DateTime _tunnelWatchFrom;
 
-    private static readonly TimeSpan TunnelGrace = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan TunnelProbeTimeout = TimeSpan.FromSeconds(4);
+    /// <summary>
+    /// Тики между пробами. Таймер идёт раз в 5 с, проба — раз в 10 с: холодная
+    /// сессия XHTTP отвечает дольше пяти секунд, и частые пробы сами создают
+    /// нагрузку на только что поднятый туннель.
+    /// </summary>
+    private int _tunnelTick;
+
+    // Пауза после подключения больше холодного старта: замер 1.11 показал, что
+    // первый запрос после старта ядра выполняется около 5 с.
+    private static readonly TimeSpan TunnelGrace = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan TunnelProbeTimeout = TimeSpan.FromSeconds(8);
     private const int TunnelFailureLimit = 3;
+    private const int TunnelProbeEveryTicks = 2;
 
     private async Task CheckTunnelAsync(MihomoCore core)
     {
         if (!Settings.UseTun) return;
         if (DateTime.UtcNow - _tunnelWatchFrom < TunnelGrace) return;
+
+        if (++_tunnelTick < TunnelProbeEveryTicks) return;
+        _tunnelTick = 0;
 
         bool alive;
         try
@@ -811,7 +824,7 @@ public partial class App : Application
         {
             _tunnelRestarted = true;
             _mainWindow?.AppendLog(
-                $"[watchdog] туннель не пропускает трафик {TunnelFailureLimit * 5} с — перезапускаю ядро");
+                $"[watchdog] туннель не пропускает трафик {TunnelFailureLimit * 10} с — перезапускаю ядро");
 
             Dispatcher.InvokeAsync(async () =>
             {
