@@ -36,6 +36,8 @@ public partial class App : Application
 
     public static readonly string AppConfigPath = Path.Combine(BaseDir, "appsettings.json");
     public static readonly string RulesFilePath = Path.Combine(BaseDir, "routing-rules.json");
+    // Тот же каталог, что у набора правил: PAC строится из него и лежит рядом.
+    public static readonly string PacPath = Path.Combine(BaseDir, "pac", "proxy.pac");
 
     // Services
     public static SettingsService Settings { get; private set; } = null!;
@@ -465,6 +467,10 @@ public partial class App : Application
                 await Core.Api.RefreshRuleProviderAsync(provider, CancellationToken.None);
             }
 
+            // PAC читает тот же список правил: без перезаписи новая правка
+            // действовала бы в ядре, но не в браузере.
+            if (Settings.UsePac && !Settings.UseTun) ApplyPac();
+
             return true;
         }
         catch (Exception ex)
@@ -628,8 +634,10 @@ public partial class App : Application
             if (started && Core.IsRunning)
             {
                 // Системный прокси: только вне TUN и только по настройке PAC.
+                // Внутри TUN всё и так идёт через ядро, а лишний хоп через
+                // 127.0.0.1 удваивал бы путь.
                 if (Settings.UsePac && !Settings.UseTun)
-                    SetSystemProxy(true, Settings.HttpPort);
+                    ApplyPac();
 
                 ConnectionStatus = $"Подключено: {Servers[SelectedServerIndex].Name}";
                 _tray?.UpdateStatus(true);
@@ -637,7 +645,14 @@ public partial class App : Application
                 StartNodeWatch();
 
                 // Сторож туннеля: отсчёт простоя начинается после паузы на старт.
+                // Попытка перезапуска выдаётся на подключение, поэтому флаг
+                // снимается здесь — но не при собственном перезапуске сторожа
+                // (silent): иначе отказ лечился бы перезапусками без конца, а
+                // прямой выход так и не вернулся бы. Иначе же, без снятия,
+                // после первого снятия TUN следующая сессия теряла перезапуск
+                // и снималась по первому отказу.
                 _tunnelFailures = 0;
+                if (!silent) _tunnelRestarted = false;
                 _tunnelWatchFrom = DateTime.UtcNow;
 
                 // Направление правил «сначала напрямую»: проба прямого пути идёт
@@ -763,7 +778,9 @@ public partial class App : Application
     /// <summary>
     /// Ядро уже перезапускалось сторожем в этом отказе. Второй перезапуск не
     /// делается: если свежий процесс не помог, дело не в залипшей сессии, и
-    /// остаётся вернуть прямой выход.
+    /// остаётся вернуть прямой выход. Флаг относится к сессии: снимается при
+    /// подключении, которое делает владелец, и сохраняется при собственном
+    /// перезапуске сторожа.
     /// </summary>
     private bool _tunnelRestarted;
 
@@ -781,7 +798,13 @@ public partial class App : Application
     // первый запрос после старта ядра выполняется около 5 с.
     private static readonly TimeSpan TunnelGrace = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan TunnelProbeTimeout = TimeSpan.FromSeconds(8);
-    private const int TunnelFailureLimit = 3;
+    /// <summary>
+    /// Проб подряд до реакции сторожа. Шесть проб дают окно обнаружения 58 с:
+    /// пять интервалов по 10 с и тайм-аут пробы 8 с. Прежние три пробы давали
+    /// 28 с, и это окно не отделяло просадку канала от отказа узла, а перезапуск
+    /// рвёт установленные сеансы. Увеличено решением владельца 04.11.2026.
+    /// </summary>
+    private const int TunnelFailureLimit = 6;
     private const int TunnelProbeEveryTicks = 2;
 
     private async Task CheckTunnelAsync(MihomoCore core)
@@ -879,7 +902,9 @@ public partial class App : Application
         StopNodeWatch();
         _mainWindow?.UpdateNodeStatus(null);
 
-        // Remove system proxy
+        // Remove system proxy: PAC возвращает прежний AutoConfigURL, если он был
+        // до подключения; затем снимается и фиксированный прокси.
+        SystemProxy.Disable();
         SetSystemProxy(false);
 
         // Признак ставится до останова: Exited сработает внутри Stop и не должен
@@ -934,6 +959,33 @@ public partial class App : Application
         UpdateTrayServers();
         _mainWindow?.UpdateServerList(Servers, index);
         _mainWindow?.UpdateStatus(true, Servers[index].Name);
+    }
+
+    /// <summary>
+    /// Пишет PAC из действующих правил и ставит его системным прокси. Файл
+    /// переписывается при каждом подключении и каждой правке правил, адрес
+    /// остаётся прежним: WinINET кэширует сценарий по адресу, поэтому смена
+    /// содержимого под тем же адресом — единственный способ обновить его без
+    /// перезапуска браузера.
+    /// </summary>
+    private void ApplyPac()
+    {
+        try
+        {
+            var text = PacGenerator.Build(Rules.Load(), "127.0.0.1", Settings.HttpPort, DateTime.Now);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(PacPath)!);
+            var tmp = PacPath + ".tmp";
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, PacPath, overwrite: true);
+
+            SystemProxy.EnablePac(PacPath);
+        }
+        catch (Exception ex)
+        {
+            // Отказ PAC не отменяет подключения: ядро и TUN работают без него.
+            _mainWindow?.AppendLog($"[PAC] {ex.Message}");
+        }
     }
 
     private static void SetSystemProxy(bool enable, int port = 10809)

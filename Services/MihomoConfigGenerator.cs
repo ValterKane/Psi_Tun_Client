@@ -206,9 +206,10 @@ public static class MihomoConfigGenerator
     };
 
     /// <summary>
-    /// CIDR-обход TUN для адресов узлов. Только IP-литералы: домен в
-    /// <c>route-exclude-address</c> ядро не принимает, а разрешать его до старта
-    /// TUN нечем. Доменные узлы остаются на автоматике ядра.
+    /// CIDR-обход TUN для адресов узлов. IP-литералы берутся как есть, доменные
+    /// имена разрешаются до старта TUN: иначе внешний сокет ядра попадает в
+    /// собственный TUN, sniffer подменяет адрес доменом, DIRECT требует DNS,
+    /// а DNS идёт DoH через тот же туннель — петля.
     /// </summary>
     internal static List<string>? BuildRouteExcludeAddresses(IEnumerable<string>? addresses)
     {
@@ -220,14 +221,35 @@ public static class MihomoConfigGenerator
             if (string.IsNullOrWhiteSpace(raw)) continue;
 
             var address = raw.Trim();
-            if (!IPAddress.TryParse(address, out var ip)) continue;
+            IEnumerable<IPAddress> ips;
+            if (IPAddress.TryParse(address, out var literal))
+            {
+                ips = [literal];
+            }
+            else
+            {
+                try
+                {
+                    ips = Dns.GetHostAddresses(address);
+                }
+                catch (Exception)
+                {
+                    // Нерезолвящееся имя не должно ломать запуск: узел просто
+                    // останется без исключения из TUN, как раньше.
+                    continue;
+                }
+            }
 
-            var cidr = ip.AddressFamily == AddressFamily.InterNetworkV6
-                ? $"{address}/128"
-                : $"{address}/32";
+            foreach (var ip in ips)
+            {
+                var text = ip.ToString();
+                var cidr = ip.AddressFamily == AddressFamily.InterNetworkV6
+                    ? $"{text}/128"
+                    : $"{text}/32";
 
-            if (!result.Contains(cidr, StringComparer.OrdinalIgnoreCase))
-                result.Add(cidr);
+                if (!result.Contains(cidr, StringComparer.OrdinalIgnoreCase))
+                    result.Add(cidr);
+            }
         }
 
         return result.Count > 0 ? result : null;
@@ -247,13 +269,18 @@ public static class MihomoConfigGenerator
         [
             $"PROCESS-NAME,{self},DIRECT",
             // Политику задаёт строка RULE-SET, поэтому наборов столько же,
-            // сколько политик. Порядок: блок раньше проксирования, явное
-            // указание пользователя раньше выученного автоматически,
-            // ru-blocked раньше ru-available-only-inside.
-            $"RULE-SET,{RejectRulesProvider},REJECT",
+            // сколько политик. Порядок: явное указание пользователя раньше
+            // блока, блок раньше процесса, ru-blocked раньше
+            // ru-available-only-inside.
+            //
+            // Блок стоит ПОСЛЕ пользовательского набора: иначе исключение вида
+            // «googletagmanager.com — через узел» перекрыть нечем, набор
+            // psi-reject отклонял бы имя раньше. Плата — домены, попавшие и в
+            // ru-blocked, и в рекламные категории, идут в узел, а не в отказ.
             $"RULE-SET,{AutoRulesProvider},PROXY",
             $"RULE-SET,{ForceRulesProvider},FORCE",
             $"RULE-SET,{UserRulesProvider},PROXY",
+            $"RULE-SET,{RejectRulesProvider},REJECT",
             $"RULE-SET,{DirectRulesProvider},DIRECT",
             // Правила «сначала напрямую» стоят выше гео-категорий: иначе
             // заблокированный хост перехватила бы строка ru-blocked-all, и
