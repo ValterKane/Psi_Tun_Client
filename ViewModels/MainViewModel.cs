@@ -18,13 +18,13 @@ public class MainViewModel : INotifyPropertyChanged
     private readonly ConcurrentQueue<string> _logQueue = new();
     private readonly DispatcherTimer _logTimer;
 
-    /// <summary>Каталог дневных файлов журнала — рядом с приложением.</summary>
+    /// <summary>Каталог дневных журналов рядом с приложением.</summary>
     private static readonly string LogDir = Path.Combine(App.BaseDir, "logs");
 
     public ObservableCollection<ServerListItem> Servers { get; } = [];
     public event Action<string>? LogAppended;
 
-    // --- Status ---
+    // Статус
     private string _statusText = "Нет подключения";
     public string StatusText { get => _statusText; set { _statusText = value; OnPropertyChanged(); } }
 
@@ -34,15 +34,11 @@ public class MainViewModel : INotifyPropertyChanged
     private bool _isConnected;
     public bool IsConnected { get => _isConnected; set { _isConnected = value; OnPropertyChanged(); } }
 
-    /// <summary>
-    /// Идёт запуск ядра. Состояние отдельное от <see cref="IsConnected"/>:
-    /// между нажатием «Подключиться» и ответом контроллера клиент не подключён,
-    /// но и не свободен — интерфейс показывает это анимацией и занятой кнопкой.
-    /// </summary>
+    /// <summary>Идёт запуск ядра: интерфейс показывает анимацию и занятую кнопку.</summary>
     private bool _isConnecting;
     public bool IsConnecting { get => _isConnecting; set { _isConnecting = value; OnPropertyChanged(); } }
 
-    // --- Ping ---
+    // Пинг
     private string _pingLabelText = "";
     public string PingLabelText { get => _pingLabelText; set { _pingLabelText = value; OnPropertyChanged(); } }
 
@@ -57,14 +53,13 @@ public class MainViewModel : INotifyPropertyChanged
     private Brush _tunStatusBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xA0, 0x00));
     public Brush TunStatusBrush { get => _tunStatusBrush; set { _tunStatusBrush = value; OnPropertyChanged(); } }
 
-    // Живость узла: признак берётся у контроллера, своей проверки индикатор не
-    // делает. Без него отказ узла выглядит как «интернет сломался».
+    // Индикатор живости узла берёт признак у контроллера.
     private string _nodeStatusText = "Узел: ⏳";
     public string NodeStatusText { get => _nodeStatusText; set { _nodeStatusText = value; OnPropertyChanged(); } }
     private Brush _nodeStatusBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xA0, 0x00));
     public Brush NodeStatusBrush { get => _nodeStatusBrush; set { _nodeStatusBrush = value; OnPropertyChanged(); } }
 
-    // --- Settings ---
+    // Настройки
     private string _subscriptionUrl = "";
     public string SubscriptionUrl
     {
@@ -122,10 +117,10 @@ public class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    // --- Server list ---
+    // Список серверов
     public ServerListItem? SelectedServer => Servers.FirstOrDefault(s => s.IsSelected);
 
-    // --- Commands ---
+    // Команды
     public ICommand ConnectCommand { get; }
     public ICommand DisconnectCommand { get; }
     public ICommand RefreshSubscriptionCommand { get; }
@@ -140,12 +135,12 @@ public class MainViewModel : INotifyPropertyChanged
         PingCommand = new RelayCommand(async _ => await PingSelected(), _ => !IsPinging);
         SettingsCommand = new RelayCommand(_ => new SettingsWindow().ShowDialog());
 
-        // Log timer
+        // Таймер журнала
         _logTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background,
             (_, _) => FlushLog(), Dispatcher.CurrentDispatcher);
         _logTimer.Start();
 
-        // Load settings
+        // Загрузка настроек
         SubscriptionUrl = App.Settings.SubscriptionUrl;
         AutoStart = App.Settings.AutoStart;
         AutoConnect = App.Settings.AutoConnect;
@@ -153,14 +148,7 @@ public class MainViewModel : INotifyPropertyChanged
         _autoProxyEnabled = App.Settings.AutoProxyEnabled;
     }
 
-    /// <summary>
-    /// Единственная воронка журнала: сюда приходят строки ядра, geo-обновления,
-    /// авто-прокси, правил и самой модели представления. В дневной файл идёт
-    /// только ошибка: при `log-level: error` ядро всё равно пишет пачку info при
-    /// старте, а служебные строки приложения раздувают папку. В окно — всё,
-    /// кроме отладочных строк ядра: при уровне `debug` их сотни в минуту, и
-    /// таймер вывода вытесняет ими остальное.
-    /// </summary>
+    /// <summary>Добавляет строку в журнал: в файл — только отказы, в окно — всё, кроме debug-строк ядра.</summary>
     public void AppendLog(string line)
     {
         if (LogFile.IsError(line))
@@ -193,10 +181,7 @@ public class MainViewModel : INotifyPropertyChanged
         App.CurrentApp().UpdateTrayServers();
     }
 
-    /// <summary>
-    /// Начало и конец запуска ядра. Текст и цвет ставит только начало: итог
-    /// подключения объявляет <see cref="UpdateStatus"/>, и он же гасит анимацию.
-    /// </summary>
+    /// <summary>Начало и конец запуска ядра.</summary>
     public void SetConnecting(bool connecting)
     {
         IsConnecting = connecting;
@@ -218,8 +203,7 @@ public class MainViewModel : INotifyPropertyChanged
         }
         else
         {
-            // Текст берётся из состояния подключения: догадка по наличию Core
-            // давала «Переподключение...» после неудачного запуска.
+            // Текст берётся из состояния подключения.
             StatusBrush = new SolidColorBrush(Color.FromRgb(0xF4, 0x43, 0x36));
             StatusText = App.ConnectionStatus;
         }
@@ -230,7 +214,7 @@ public class MainViewModel : INotifyPropertyChanged
             ? App.Servers[App.SelectedServerIndex].Name
             : null;
 
-    // --- Private helpers ---
+    // Вспомогательные методы
 
     private void FlushLog()
     {
@@ -253,12 +237,10 @@ public class MainViewModel : INotifyPropertyChanged
     public void SyncSelection(ServerListItem item)
     {
         foreach (var s in Servers) s.IsSelected = s == item;
-        if (item != null)
-        {
-            App.SelectedServerIndex = Servers.IndexOf(item);
-            App.Settings.LastServerIndex = App.SelectedServerIndex;
-            App.CurrentApp().UpdateTrayServers();
-        }
+        if (item is null) return;
+
+        var index = Servers.IndexOf(item);
+        if (index >= 0) App.CurrentApp().SelectServerFromList(index);
     }
 
     private async Task PingSelected()
@@ -277,10 +259,7 @@ public class MainViewModel : INotifyPropertyChanged
         IsPinging = false;
     }
 
-    /// <summary>
-    /// Applies a config source: a subscription URL, a direct share link, or a
-    /// string decoded from a QR image. Stored for later refresh/reuse.
-    /// </summary>
+    /// <summary>Применяет URL подписки, прямую ссылку или строку из QR.</summary>
     public async Task ImportSourceAsync(string source)
     {
         SubscriptionUrl = source;
@@ -316,6 +295,22 @@ public class MainViewModel : INotifyPropertyChanged
                 System.IO.Path.Combine(App.BaseDir, "servers.json"),
                 System.Text.Json.JsonSerializer.Serialize(servers));
 
+            if (App.Core is { IsRunning: true } core)
+            {
+                try
+                {
+                    MihomoProviderWriter.WriteServers(App.ServersPath, servers);
+                    await core.Api.RefreshProxyProviderAsync(
+                        MihomoConfigGenerator.ServersProvider, CancellationToken.None);
+                    await ServerSelection.SelectProxyGroupsWithRetryAsync(
+                        core.Api, servers, 0, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    AppendLog($"[Core] subscription apply failed: {ex.Message}");
+                }
+            }
+
             RefreshServerList();
             AppendLog($"[config] импортировано серверов: {servers.Count}");
         }
@@ -326,9 +321,8 @@ public class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    // --- INotifyPropertyChanged ---
+    // INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? name = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
-

@@ -13,41 +13,34 @@ namespace PsiTun;
 
 public partial class App : Application
 {
-    // Paths — portable: everything next to .exe
+    // Пути: всё рядом с exe.
     public static readonly string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
 
-    // Ядро живёт в одном каталоге: он же передаётся ядру флагом -d, иначе
-    // mihomo ищет geosite.dat в %USERPROFILE%\.config\mihomo и падает.
+    // Каталог ядра передаётся флагом -d: в нём mihomo ищет geosite.dat.
     public static readonly string MihomoDir = Path.Combine(BaseDir, "mihomo");
     public static readonly string MihomoExe = Path.Combine(MihomoDir, "mihomo.exe");
     public static readonly string ConfigPath = Path.Combine(MihomoDir, "config.yaml");
     public static readonly string ServersPath = Path.Combine(MihomoDir, "providers", "servers.yaml");
-    // Наборы правил — по одному на политику: политику несёт строка RULE-SET
-    // каркаса, строка внутри classical-набора её не задаёт.
+    // Политику набора задаёт строка RULE-SET каркаса.
     public static readonly string RejectRulesPath = Path.Combine(MihomoDir, "rules", "reject.yaml");
     public static readonly string AutoRulesPath = Path.Combine(MihomoDir, "rules", "auto.yaml");
     public static readonly string ForceRulesPath = Path.Combine(MihomoDir, "rules", "force.yaml");
     public static readonly string UserRulesPath = Path.Combine(MihomoDir, "rules", "user.yaml");
     public static readonly string DirectRulesPath = Path.Combine(MihomoDir, "rules", "direct.yaml");
-    // Два набора одного правила «сначала напрямую»: между ними строка
-    // переезжает по результату пробы прямого пути.
+    // Два набора для правила «сначала напрямую».
     public static readonly string SmartDirectRulesPath = Path.Combine(MihomoDir, "rules", "smart-direct.yaml");
     public static readonly string SmartProxyRulesPath = Path.Combine(MihomoDir, "rules", "smart-proxy.yaml");
 
     public static readonly string AppConfigPath = Path.Combine(BaseDir, "appsettings.json");
     public static readonly string RulesFilePath = Path.Combine(BaseDir, "routing-rules.json");
-    // Тот же каталог, что у набора правил: PAC строится из него и лежит рядом.
+    // PAC лежит рядом с наборами правил.
     public static readonly string PacPath = Path.Combine(BaseDir, "pac", "proxy.pac");
 
-    // Services
+    // Сервисы
     public static SettingsService Settings { get; private set; } = null!;
     public static RoutingRuleService Rules { get; private set; } = null!;
 
-    /// <summary>
-    /// Единственное ядро. Имя оставлено прежним: на него смотрят
-    /// <c>AutoProxyEngine</c>, <c>PingService</c> и модели представления —
-    /// им нужны <c>IsRunning</c> и <c>OnLog</c>, которые есть у обоих типов.
-    /// </summary>
+    /// <summary>Единственное ядро приложения.</summary>
     public static MihomoCore? Core { get; private set; }
 
     public static List<VpnServer> Servers { get; set; } = [];
@@ -56,7 +49,7 @@ public partial class App : Application
 
     public static string ConnectionStatus { get; set; } = "Нет подключения";
 
-    // UI
+    // Интерфейс
     public static App CurrentApp() => (App)Current;
     private TrayIconManager? _tray;
     private MainWindow? _mainWindow;
@@ -64,9 +57,9 @@ public partial class App : Application
     private AutoProxyEngine? _autoProxy;
     private SmartRouteService? _smartRoutes;
     private DispatcherTimer? _nodeWatch;
+    private ServerFailoverService? _failover;
 
-    // Гейт повторного подключения и признак намеренного отключения — различает
-    // нормальный останов ядра от неожиданного падения.
+    // Гейт повторного подключения и признак намеренного отключения.
     private bool _connecting;
     private bool _disconnecting;
 
@@ -80,7 +73,7 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        // Ранний выход для самопроверки (exit 0 = ok, иначе selfcheck.log)
+        // Самопроверка: exit 0, при ошибке selfcheck.log.
         if (e.Args.Contains("--selfcheck"))
         {
             try
@@ -96,8 +89,7 @@ public partial class App : Application
             }
         }
 
-        // Ранний выход: дамп каркаса mihomo для внешней проверки `mihomo -t`.
-        // Заглушки провайдеров создаются только если файлов ещё нет.
+        // Дамп каркаса mihomo для проверки mihomo -t.
         if (e.Args.Contains("--dump-mihomo-config"))
         {
             try
@@ -112,8 +104,7 @@ public partial class App : Application
             }
         }
 
-        // Ранний выход: дамп провайдеров mihomo из реальных servers.json и
-        // routing-rules.json — для внешней проверки `mihomo -t`.
+        // Дамп провайдеров mihomo из servers.json и routing-rules.json.
         if (e.Args.Contains("--dump-mihomo-providers"))
         {
             try
@@ -128,7 +119,7 @@ public partial class App : Application
             }
         }
 
-        // Global exception handlers for debugging
+        // Глобальные обработчики исключений.
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
             var ex = args.ExceptionObject as Exception;
@@ -168,7 +159,7 @@ public partial class App : Application
 
         Directory.CreateDirectory(BaseDir);
 
-        // Bootstrap: download mihomo core if not present
+        // Загрузка ядра mihomo, если его нет.
         if (!File.Exists(MihomoExe))
         {
             var bootWindow = new BootstrapWindow();
@@ -229,11 +220,7 @@ public partial class App : Application
         Rules = new RoutingRuleService(RulesFilePath);
     }
 
-    /// <summary>
-    /// Пишет каркас mihomo и заглушки провайдеров в каталог mihomo/, чтобы
-    /// `mihomo -t -f mihomo/config.yaml` провалидировал конфиг без запуска
-    /// приложения. Существующие провайдеры не перезаписываются.
-    /// </summary>
+    /// <summary>Пишет каркас mihomo и заглушки провайдеров для проверки <c>mihomo -t</c>; существующие файлы не перезаписывает.</summary>
     private static void DumpMihomoConfig()
     {
         Directory.CreateDirectory(MihomoDir);
@@ -254,12 +241,7 @@ public partial class App : Application
         WriteStub(SmartProxyRulesPath, "payload: []\n");
     }
 
-    /// <summary>
-    /// Пишет провайдеры mihomo из реальных данных приложения, чтобы
-    /// `mihomo -t` проверил их вместе с каркасом. Читает, не пишет: файлы
-    /// настроек приложения не изменяются. Читает с диска, а не из статики:
-    /// дамп идёт до <see cref="LoadSettings"/>.
-    /// </summary>
+    /// <summary>Пишет провайдеры mihomo из servers.json и routing-rules.json для проверки <c>mihomo -t</c>.</summary>
     private static void DumpMihomoProviders()
     {
         var serversPath = Path.Combine(BaseDir, "servers.json");
@@ -275,13 +257,7 @@ public partial class App : Application
         if (!File.Exists(path)) File.WriteAllText(path, content);
     }
 
-    /// <summary>
-    /// Провайдеры: список серверов и файлы правил. Пишутся при подключении и при
-    /// каждой правке правил; ядро подхватывает их через REST, поэтому ни ядро, ни
-    /// TUN-адаптер не пересоздаются. Правила разложены по файлам по политике:
-    /// политику несёт строка RULE-SET каркаса, а не строка набора. Выученные
-    /// авто-прокси уходят в свой набор отдельно от пользовательских.
-    /// </summary>
+    /// <summary>Пишет провайдеры серверов и правил; изменения применяются через REST без перезапуска ядра.</summary>
     private static void WriteServersAndRules(IReadOnlyList<VpnServer> servers, RoutingRuleService rules)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(ServersPath)!);
@@ -298,8 +274,7 @@ public partial class App : Application
             .GroupBy(MihomoProviderWriter.ProviderFor)
             .ToDictionary(g => g.Key, g => g.ToList());
 
-        // Пишутся все наборы, включая пустые: иначе ядро не найдёт файл,
-        // объявленный в каркасе.
+    // Файлы пишутся всегда: ядро ожидает их по путям из каркаса.
         foreach (var (provider, path) in new[]
                  {
                      (MihomoConfigGenerator.RejectRulesProvider, RejectRulesPath),
@@ -314,10 +289,7 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Каркас пишется после создания ядра: секрет внешнего контроллера рождается
-    /// в <see cref="MihomoCore"/> и обязан совпасть с записанным в конфиг.
-    /// </summary>
+    /// <summary>Пишет каркас после создания ядра: секрет контроллера должен совпасть с конфигом.</summary>
     private static async Task WriteScaffoldAsync()
     {
         Directory.CreateDirectory(MihomoDir);
@@ -327,7 +299,7 @@ public partial class App : Application
 
     private void ContinueStartup()
     {
-        // Setup tray
+        // Трей.
         _tray = new TrayIconManager();
         _tray.OnExit += ShutdownApp;
         _tray.OnToggleConnection += ToggleConnection;
@@ -336,19 +308,18 @@ public partial class App : Application
         _tray.OnUpdateGeo += () => _ = UpdateGeoDataAsync();
         _tray.UpdateStatus(false);
 
-        // Настройка и реестр могут разойтись: переустановка, перенос каталога,
-        // снятый вручную ключ. Настройка — источник истины.
+        // Настройка автозапуска — источник истины при расхождении с реестром.
         if (Settings.AutoStart != AutostartHelper.IsEnabled())
             AutostartHelper.Set(Settings.AutoStart);
 
-        // First run or no subscription?
+        // Первый запуск или пустая подписка.
         if (string.IsNullOrEmpty(Settings.SubscriptionUrl))
         {
             ShowFirstRun();
         }
         else
         {
-            // Try to load servers from last save
+            // Загрузка сохранённых серверов.
             var serversPath = Path.Combine(BaseDir, "servers.json");
 
             if (File.Exists(serversPath))
@@ -371,8 +342,7 @@ public partial class App : Application
             if (!_startMinimized)
                 _mainWindow.Show();
 
-            // Порядок обязателен: окно уже создано — подключение обновляет его
-            // состояние. Совместимо с --minimized.
+            // Окно создаётся до автоподключения.
             if (Settings.AutoConnect && Servers.Count > 0)
                 _ = ConnectAsync();
         }
@@ -389,12 +359,10 @@ public partial class App : Application
                 Servers = servers;
                 SelectedServerIndex = 0;
 
-                // Save servers
                 File.WriteAllText(Path.Combine(BaseDir, "servers.json"),
                     JsonSerializer.Serialize(Servers));
 
-                // Провайдеры пишутся сразу; каркас создаётся при подключении,
-                // когда рождается секрет контроллера.
+                // Провайдеры пишутся сразу, каркас — при подключении.
                 if (File.Exists(MihomoExe))
                     WriteServersAndRules(Servers, Rules);
 
@@ -440,11 +408,7 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Переписывает провайдеры правил и обновляет их через REST. Ядро и
-    /// TUN-адаптер не пересоздаются: правка применяется к новым соединениям
-    /// (измерено, Фаза 6, шаг 3).
-    /// </summary>
+    /// <summary>Переписывает провайдеры правил и обновляет их через REST без перезапуска ядра.</summary>
     public async Task<bool> ReloadRulesAsync()
     {
         if (Core is not { IsRunning: true }) return false;
@@ -467,8 +431,7 @@ public partial class App : Application
                 await Core.Api.RefreshRuleProviderAsync(provider, CancellationToken.None);
             }
 
-            // PAC читает тот же список правил: без перезаписи новая правка
-            // действовала бы в ядре, но не в браузере.
+            // PAC обновляется вместе с правилами.
             if (Settings.UsePac && !Settings.UseTun) ApplyPac();
 
             return true;
@@ -480,11 +443,7 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Подсказка о домене, доступ к которому ограничен. Окно показывается в потоке
-    /// UI; ответ приходит из окна либо молчанием по таймеру. Ошибка показа
-    /// считается молчанием: иначе ожидающий ответ остался бы незавершённым.
-    /// </summary>
+    /// <summary>Спрашивает о домене и возвращает ответ; без ответа — null.</summary>
     public Task<bool?> AskProxyAsync(string host)
     {
         var answered = new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -541,16 +500,7 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Гейт повторного входа: без него двойное нажатие поднимает второе ядро,
-    /// и оба конфликтуют за порты и контроллер. Индекс сервера ограничивается в
-    /// <see cref="ConnectCoreAsync"/>: он мог остаться от прошлого списка подписки.
-    /// </summary>
-    /// <summary>
-    /// <paramref name="silent"/> — перезапуск сторожем: окно с ошибкой при этом не
-    /// показывается, иначе модальный диалог перекрыл бы интерфейс без действия
-    /// пользователя.
-    /// </summary>
+    /// <summary>Подключает ядро; повторный вход блокируется, <paramref name="silent"/> скрывает окно ошибки.</summary>
     public async Task ConnectAsync(bool silent = false)
     {
         if (_connecting) return;
@@ -576,20 +526,19 @@ public partial class App : Application
 
     private async Task ConnectCoreAsync(bool silent = false)
     {
-        // Список мог смениться подпиской — индекс вне границ даёт исключение.
+        // Индекс мог выйти за границы после смены подписки.
         if (SelectedServerIndex < 0 || SelectedServerIndex >= Servers.Count)
             SelectedServerIndex = 0;
 
-        // Разделитель сессии: дневной файл собирает все подключения дня, и без
-        // метки границы между ними в нём не видны.
+        // Метка границы сессии в дневном журнале.
         _mainWindow?.AppendLog(
             $"===== сессия {DateTime.Now:yyyy-MM-dd HH:mm:ss}, узел: {Servers[SelectedServerIndex].Name} =====");
 
-        // Секрет внешнего контроллера рождается в ядре, поэтому каркас пишется
-        // после создания ядра и до его запуска.
+        // Каркас пишется до запуска ядра: секрет контроллера уже известен.
+        _failover?.Dispose();
+        _failover = null;
         Core?.Dispose();
-        // Порты передаются ядру для ожидания их освобождения: повторный коннект
-        // в том же процессе иначе стартует на сокетах убитого ядра.
+        // Ядро ждёт освобождения портов после прошлого процесса.
         Core = new MihomoCore(MihomoExe, MihomoDir, ConfigPath)
         {
             TunEnabled = Settings.UseTun,
@@ -607,6 +556,8 @@ public partial class App : Application
             {
 
             }
+
+            try { _failover?.OnLogLine(line); } catch { }
         };
 
         Core.OnTunStatusChanged += (exists) =>
@@ -614,28 +565,41 @@ public partial class App : Application
             try { _mainWindow?.UpdateTunStatus(exists); } catch { }
         };
 
-        // Неожиданное падение ядра: честный статус вместо зелёного «Подключено».
-        // Автоподъёма нет — решение владельца.
+        // Неожиданный выход ядра.
         Core.OnExited += OnCoreExited;
+
+        _failover = new ServerFailoverService(
+            () => Servers,
+            () => SelectedServerIndex,
+            () => Core is { IsRunning: true } ? Core.Api : null,
+            index => Dispatcher.InvokeAsync(() => ApplyFailoverSwitch(index)),
+            line => _mainWindow?.AppendLog(line));
 
         try
         {
             WriteServersAndRules(Servers, Rules);
 
-            // Набор чистится до старта ядра: категория ru-blocked-all в каркасе
-            // валит загрузку на сыром файле, а обновление гео идёт раз в сутки.
+            // Набор чистится до старта ядра: ru-blocked-all ломает загрузку сырого файла.
             await Task.Run(() => new GeoUpdateService(BaseDir).EnsureSanitized());
 
             await WriteScaffoldAsync();
 
-            // Живой процесс при неответившем контроллере подключением не является.
             var started = await Core.StartAsync();
 
             if (started && Core.IsRunning)
             {
-                // Системный прокси: только вне TUN и только по настройке PAC.
-                // Внутри TUN всё и так идёт через ядро, а лишний хоп через
-                // 127.0.0.1 удваивал бы путь.
+                // Выбор сохранённого сервера в обеих группах после старта ядра.
+                try
+                {
+                    await ServerSelection.SelectProxyGroupsWithRetryAsync(
+                        Core.Api, Servers, SelectedServerIndex, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    _mainWindow?.AppendLog($"[Core] server select failed: {ex.Message}");
+                }
+
+                // Системный прокси ставится только вне TUN: внутри TUN лишний хоп через 127.0.0.1.
                 if (Settings.UsePac && !Settings.UseTun)
                     ApplyPac();
 
@@ -644,19 +608,12 @@ public partial class App : Application
                 _mainWindow?.UpdateStatus(true, Servers[SelectedServerIndex].Name);
                 StartNodeWatch();
 
-                // Сторож туннеля: отсчёт простоя начинается после паузы на старт.
-                // Попытка перезапуска выдаётся на подключение, поэтому флаг
-                // снимается здесь — но не при собственном перезапуске сторожа
-                // (silent): иначе отказ лечился бы перезапусками без конца, а
-                // прямой выход так и не вернулся бы. Иначе же, без снятия,
-                // после первого снятия TUN следующая сессия теряла перезапуск
-                // и снималась по первому отказу.
+                // Флаг перезапуска сбрасывается при подключении пользователя, но не при перезапуске сторожем.
                 _tunnelFailures = 0;
                 if (!silent) _tunnelRestarted = false;
                 _tunnelWatchFrom = DateTime.UtcNow;
 
-                // Направление правил «сначала напрямую»: проба прямого пути идёт
-                // через контроллер, поэтому запускается только на живом ядре.
+                // Проба прямого пути идёт через контроллер и запускается только на живом ядре.
                 _smartRoutes?.Dispose();
                 _smartRoutes = new SmartRouteService { Log = line => _mainWindow?.AppendLog(line) };
                 _smartRoutes.Start();
@@ -675,7 +632,7 @@ public partial class App : Application
                     _autoProxy.Start();
                 }
 
-                // Автообновление geo-данных (раз в сутки) — в фоне, не блокирует
+                // Обновление geo-данных в фоне раз в сутки.
                 var geo = new GeoUpdateService(BaseDir);
                 if (geo.NeedsUpdate(TimeSpan.FromHours(24)))
                     _ = Task.Run(() => geo.UpdateAsync());
@@ -691,8 +648,7 @@ public partial class App : Application
                 _tray?.UpdateStatus(false);
                 _mainWindow?.UpdateStatus(false);
 
-                // Тихий перезапуск сторожем: модального окна нет, отказ виден
-                // только в журнале — иначе диалог висел бы до ответа человека.
+                // Тихий перезапуск: ошибка только в журнале.
                 if (!silent)
                 {
                     MessageBox.Show($"Не удалось запустить VPN ядро.{error}", "PsiTun",
@@ -717,12 +673,7 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Индикатор живости узла. Своего обращения к узлу не делает: читает
-    /// состояние, которое ядро и так обновляет своей проверкой раз в 30 с
-    /// (`health-check.interval` каркаса). Шаг 5 с при том интервале даёт
-    /// запоздание не больше одного шага и лишних рукопожатий REALITY не создаёт.
-    /// </summary>
+    /// <summary>Читает живость узла из состояния ядра; собственная проверка не выполняется.</summary>
     private void StartNodeWatch()
     {
         StopNodeWatch();
@@ -737,17 +688,7 @@ public partial class App : Application
         _nodeWatch = null;
     }
 
-    /// <summary>
-    /// Опрос контроллера. Исключения гасятся: обработчик таймера асинхронный, и
-    /// вылетевшее из него исключение уронило бы приложение.
-    ///
-    /// Здесь же сторож туннеля. Ядро объявляет готовность по контроллеру, а не по
-    /// живости канала, поэтому «Подключено» может стоять при мёртвом узле, и вся
-    /// машина остаётся без выхода: маршрут по умолчанию смотрит в TUN. Сторож
-    /// проверяет настоящий проход трафика через группу PROXY и, если он молчит
-    /// несколько тиков подряд, снимает туннель вместе с ядром — выход
-    /// возвращается напрямую.
-    /// </summary>
+    /// <summary>Индикатор узла и сторож туннеля; исключения гасятся.</summary>
     private async Task RefreshNodeStatusAsync()
     {
         try
@@ -759,8 +700,15 @@ public partial class App : Application
                 return;
             }
 
-            var liveness = await core.Api.ProviderLivenessAsync(
-                MihomoConfigGenerator.ServersProvider, CancellationToken.None);
+            (bool Alive, int DelayMs)? liveness = null;
+            var index = SelectedServerIndex;
+            var servers = Servers;
+            if (index >= 0 && index < servers.Count)
+            {
+                var name = MihomoProviderWriter.ProxyNames(servers)[index];
+                liveness = await core.Api.ProviderProxyLivenessAsync(
+                    MihomoConfigGenerator.ServersProvider, name, CancellationToken.None);
+            }
 
             _mainWindow?.UpdateNodeStatus(liveness);
 
@@ -772,38 +720,22 @@ public partial class App : Application
         }
     }
 
-    /// <summary>Сколько тиков подряд туннель не пропускает проверку.</summary>
+    /// <summary>Число неудачных проб туннеля подряд.</summary>
     private int _tunnelFailures;
 
-    /// <summary>
-    /// Ядро уже перезапускалось сторожем в этом отказе. Второй перезапуск не
-    /// делается: если свежий процесс не помог, дело не в залипшей сессии, и
-    /// остаётся вернуть прямой выход. Флаг относится к сессии: снимается при
-    /// подключении, которое делает владелец, и сохраняется при собственном
-    /// перезапуске сторожа.
-    /// </summary>
+    /// <summary>Перезапуск сторожем уже выполнялся в этой сессии.</summary>
     private bool _tunnelRestarted;
 
-    /// <summary>Отсчёт сторожа начинается не сразу: ядру нужно время на старт.</summary>
+    /// <summary>Момент начала отсчёта простоя туннеля.</summary>
     private DateTime _tunnelWatchFrom;
 
-    /// <summary>
-    /// Тики между пробами. Таймер идёт раз в 5 с, проба — раз в 10 с: холодная
-    /// сессия XHTTP отвечает дольше пяти секунд, и частые пробы сами создают
-    /// нагрузку на только что поднятый туннель.
-    /// </summary>
+    /// <summary>Проба туннеля раз в 10 с (каждый второй тик таймера 5 с).</summary>
     private int _tunnelTick;
 
-    // Пауза после подключения больше холодного старта: замер 1.11 показал, что
-    // первый запрос после старта ядра выполняется около 5 с.
+    // Пауза после подключения: ядру нужно время на старт.
     private static readonly TimeSpan TunnelGrace = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan TunnelProbeTimeout = TimeSpan.FromSeconds(8);
-    /// <summary>
-    /// Проб подряд до реакции сторожа. Шесть проб дают окно обнаружения 58 с:
-    /// пять интервалов по 10 с и тайм-аут пробы 8 с. Прежние три пробы давали
-    /// 28 с, и это окно не отделяло просадку канала от отказа узла, а перезапуск
-    /// рвёт установленные сеансы. Увеличено решением владельца 04.11.2026.
-    /// </summary>
+    /// <summary>Проб подряд до реакции сторожа (6 проб ≈ 58 с).</summary>
     private const int TunnelFailureLimit = 6;
     private const int TunnelProbeEveryTicks = 2;
 
@@ -841,8 +773,7 @@ public partial class App : Application
 
         _tunnelFailures = 0;
 
-        // Первый отказ лечится перезапуском ядра: сессия XHTTP после нагрузки
-        // залипает, и новые соединения падают за секунды, пока процесс не сменят.
+        // Первый отказ: перезапуск ядра; повторный — снятие TUN.
         if (!_tunnelRestarted)
         {
             _tunnelRestarted = true;
@@ -865,24 +796,21 @@ public partial class App : Application
         {
             Disconnect();
 
-            // Текст ставится после останова: Disconnect объявляет «Нет подключения»,
-            // а здесь важно, почему туннель снят.
+            // Текст ставится после Disconnect, который сбрасывает статус.
             ConnectionStatus = "Узел не отвечает — туннель снят, выход прямой";
             _mainWindow?.UpdateStatus(false);
             _mainWindow?.UpdateNodeStatus(null);
         });
     }
 
-    /// <summary>
-    /// Ядро вышло само. Статус переводится в разорванный, индикатор адаптера
-    /// снимается, авто-прокси глушится. Событие приходит из потока процесса —
-    /// маршалится в UI. При намеренном отключении игнорируется.
-    /// </summary>
+    /// <summary>Обработка неожиданного выхода ядра.</summary>
     private void OnCoreExited()
     {
         if (_disconnecting) return;
 
         StopNodeWatch();
+        _failover?.Dispose();
+        _failover = null;
 
         Dispatcher.InvokeAsync(() =>
         {
@@ -900,15 +828,15 @@ public partial class App : Application
     public void Disconnect()
     {
         StopNodeWatch();
+        _failover?.Dispose();
+        _failover = null;
         _mainWindow?.UpdateNodeStatus(null);
 
-        // Remove system proxy: PAC возвращает прежний AutoConfigURL, если он был
-        // до подключения; затем снимается и фиксированный прокси.
+        // Снимает системный прокси и восстанавливает прежний AutoConfigURL.
         SystemProxy.Disable();
         SetSystemProxy(false);
 
-        // Признак ставится до останова: Exited сработает внутри Stop и не должен
-        // читаться как падение.
+        // Флаг ставится до остановки, чтобы Exited не считался падением.
         _disconnecting = true;
         try
         {
@@ -940,15 +868,12 @@ public partial class App : Application
         {
             try
             {
-                // Горячая смена: перезапись провайдера и выбор прокси в группе.
-                // Ядро и TUN-адаптер не пересоздаются.
+                // Смена сервера без перезапуска ядра: переписать провайдер и выбрать узел.
                 MihomoProviderWriter.WriteServers(ServersPath, Servers);
                 await Core.Api.RefreshProxyProviderAsync(
                     MihomoConfigGenerator.ServersProvider, CancellationToken.None);
-                await Core.Api.SelectProxyAsync(
-                    MihomoConfigGenerator.ProxyGroup,
-                    MihomoProviderWriter.ProxyNames(Servers)[index],
-                    CancellationToken.None);
+                await ServerSelection.SelectProxyGroupsWithRetryAsync(
+                    Core.Api, Servers, index, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -961,13 +886,54 @@ public partial class App : Application
         _mainWindow?.UpdateStatus(true, Servers[index].Name);
     }
 
-    /// <summary>
-    /// Пишет PAC из действующих правил и ставит его системным прокси. Файл
-    /// переписывается при каждом подключении и каждой правке правил, адрес
-    /// остаётся прежним: WinINET кэширует сценарий по адресу, поэтому смена
-    /// содержимого под тем же адресом — единственный способ обновить его без
-    /// перезапуска браузера.
-    /// </summary>
+    /// <summary>Применяет выбор сервера из основного списка без перестройки списка.</summary>
+    public async void SelectServerFromList(int index)
+    {
+        if (index < 0 || index >= Servers.Count) return;
+
+        SelectedServerIndex = index;
+        Settings.LastServerIndex = index;
+        Settings.Save(AppConfigPath);
+
+        if (Core is { IsRunning: true } core)
+        {
+            try
+            {
+                await ServerSelection.SelectProxyGroupsWithRetryAsync(
+                    core.Api, Servers, index, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _mainWindow?.AppendLog($"[Core] server switch failed: {ex.Message}");
+            }
+        }
+
+        UpdateTrayServers();
+        if (Core is { IsRunning: true })
+        {
+            _mainWindow?.UpdateStatus(true, Servers[index].Name);
+            _mainWindow?.UpdateNodeStatus(null);
+        }
+    }
+
+    /// <summary>Обновляет индекс, настройки и интерфейс после автопереключения.</summary>
+    private void ApplyFailoverSwitch(int index)
+    {
+        if (index < 0 || index >= Servers.Count) return;
+
+        SelectedServerIndex = index;
+        Settings.LastServerIndex = index;
+        Settings.Save(AppConfigPath);
+
+        ConnectionStatus = $"Подключено: {Servers[index].Name}";
+        _tray?.UpdateStatus(true);
+        UpdateTrayServers();
+        _mainWindow?.UpdateServerList(Servers, index);
+        _mainWindow?.UpdateStatus(true, Servers[index].Name);
+        _mainWindow?.UpdateNodeStatus(null);
+    }
+
+    /// <summary>Пишет PAC из действующих правил и ставит системный прокси; адрес файла не меняется из-за кэша WinINET.</summary>
     private void ApplyPac()
     {
         try
@@ -983,7 +949,7 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            // Отказ PAC не отменяет подключения: ядро и TUN работают без него.
+            // Отказ PAC не отменяет подключения.
             _mainWindow?.AppendLog($"[PAC] {ex.Message}");
         }
     }
@@ -1015,13 +981,7 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// Выход из трея. <see cref="Disconnect"/> снимает ядро и ждёт его выхода;
-    /// <c>finally</c> нужен потому, что завершение приложения не должно зависеть
-    /// от того, чем закончилось отключение: сбой в снятии системного прокси или
-    /// в остановке ядра не имеет права оставить процесс висеть без окна и без
-    /// значка. Ядро при этом всё равно снимается закрытием job-объекта.
-    /// </summary>
+    /// <summary>Выход из трея: отключение, очистка трея и завершение приложения.</summary>
     public void ShutdownApp()
     {
         try
